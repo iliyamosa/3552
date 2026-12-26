@@ -171,8 +171,24 @@ def is_ad(c, text, urls=(), has_buttons=False):
     return score >= 3
 
 
+INVISIBLE = re.compile(r"[\s\u200b-\u200f\u2060-\u206f\ufeff]+")
+
+
+def drop_signature(text):
+    """سطرهای امضای کانال مبدأ (آیدی، لینک، 🆔) را از انتهای پیام حذف می‌کند."""
+    lines = text.splitlines()
+    while lines:
+        last = lines[-1]
+        short = len(last) <= 100
+        if INVISIBLE.sub("", last) and not (
+                short and ("🆔" in last or MENTION.search(last) or LINK.search(last))):
+            break
+        lines.pop()
+    return "\n".join(lines)
+
+
 def clean(c, text):
-    text = MENTION.sub("", LINK.sub("", text))
+    text = MENTION.sub("", LINK.sub("", drop_signature(text)))
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     footer = [f"منبع: {c['source']}"] if c.get("show_source", True) else []
     if c.get("mine"):
