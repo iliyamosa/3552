@@ -41,7 +41,7 @@ public class MainActivity extends Activity {
 
         status = text("اول VPN را روشن کنید.");
         apiId = field("api_id", false);
-        apiHash = field("api_hash", true);
+        apiHash = field("api_hash", false);
         token = field("توکن ربات روبیکا", true);
         showSource = check("نام منبع زیر هر پست نوشته شود");
         filterAds = check("پیام‌های تبلیغاتی رد شوند");

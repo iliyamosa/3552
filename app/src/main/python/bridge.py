@@ -161,8 +161,19 @@ def find_chat(d):
 
 
 # ---------- ورود به تلگرام ----------
+def credentials(c):
+    """کاراکترهای نامرئی و فاصله‌ها را حذف و قالب مقادیر را بررسی می‌کند."""
+    api_id = INVISIBLE.sub("", str(c.get("api_id", "")))
+    api_hash = INVISIBLE.sub("", str(c.get("api_hash", ""))).lower()
+    if not api_id.isdecimal():
+        raise ValueError("api_id باید فقط عدد باشد")
+    if not re.fullmatch(r"[0-9a-f]{32}", api_hash):
+        raise ValueError(f"api_hash باید ۳۲ کاراکتر از 0-9 و a-f باشد؛ الان {len(api_hash)} کاراکتر است")
+    return int(api_id), api_hash
+
+
 def client_for(d, c):
-    return TelegramClient(str(Path(d, "telegram")), int(c["api_id"]), c["api_hash"],
+    return TelegramClient(str(Path(d, "telegram")), *credentials(c),
                           connection_retries=3, timeout=20)
 
 
