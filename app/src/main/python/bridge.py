@@ -138,11 +138,24 @@ def send_text(c, text):
         rubika(c, "sendMessage", {"chat_id": c["dest"], "text": text[i:i + 4000]})
 
 
+def upload(c, path, kind):
+    """آپلود با نام ساده؛ در خطای سرور با نشانی تازه دوباره تلاش می‌کند."""
+    ext = os.path.splitext(path)[1].lower()
+    name = "file" + (ext if re.fullmatch(r"\.[a-z0-9]{1,5}", ext) else "")
+    for attempt in range(3):
+        url = rubika(c, "requestSendFile", {"type": kind})["upload_url"]
+        with open(path, "rb") as f:
+            r = requests.post(url, files={"file": (name, f)}, timeout=600)
+        try:
+            return check(r, f"upload {kind}")["file_id"]
+        except (RuntimeError, requests.HTTPError):
+            if attempt == 2:
+                raise
+            _stop.wait(3)
+
+
 def send_file(c, path, kind, caption):
-    url = rubika(c, "requestSendFile", {"type": kind})["upload_url"]
-    with open(path, "rb") as f:
-        r = requests.post(url, files={"file": (os.path.basename(path), f)}, timeout=600)
-    file_id = check(r, "upload")["file_id"]
+    file_id = upload(c, path, kind)
     rubika(c, "sendFile", {"chat_id": c["dest"], "file_id": file_id, "text": caption})
 
 
