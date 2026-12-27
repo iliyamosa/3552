@@ -18,9 +18,10 @@ public class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout box;
-    private TextView status, log;
-    private EditText source, mine, apiId, apiHash, token, chat, phone, code, password;
-    private CheckBox showSource;
+    private TextView status, log, routeList;
+    private EditText source, mine, apiId, apiHash, token, chat, phone, code, password, number;
+    private Spinner platform;
+    private CheckBox showSource, filterAds;
     private String dir;
 
     @Override
@@ -39,25 +40,36 @@ public class MainActivity extends Activity {
         setContentView(scroll);
 
         status = text("اول VPN را روشن کنید.");
-        source = field("آیدی کانال تلگرام (بدون @)", false);
-        mine = field("آیدی کانال روبیکای شما", false);
         apiId = field("api_id", false);
         apiHash = field("api_hash", true);
         token = field("توکن ربات روبیکا", true);
-        chat = field("chat_id کانال روبیکا (دکمه پایین)", false);
-        showSource = new CheckBox(this);
-        showSource.setText("نام منبع زیر هر پست نوشته شود");
-        showSource.setChecked(true);
-        box.addView(showSource);
-        button("۱. پیدا کردن chat_id", () -> call("find_chat"));
+        showSource = check("نام منبع زیر هر پست نوشته شود");
+        filterAds = check("پیام‌های تبلیغاتی رد شوند");
+        text("ورود به تلگرام (اگر قبلاً وارد شده‌اید لازم نیست)");
 
         phone = field("شماره تلگرام مثل ‎+98912...", false);
-        button("۲. ارسال کد ورود", () -> call("send_code", value(phone)));
+        button("ارسال کد ورود", () -> call("send_code", value(phone)));
         code = field("کد ورود", false);
         password = field("رمز دو مرحله‌ای (اگر دارید)", true);
-        button("۳. ورود به تلگرام", () -> call("sign_in", value(code), value(password)));
+        button("ورود به تلگرام", () -> call("sign_in", value(code), value(password)));
 
-        button("۴. شروع", () -> {
+        text("افزودن مسیر: کپی از کانال تلگرام به...");
+        source = field("کانال مبدأ تلگرام (بدون @)", false);
+        platform = new Spinner(this);
+        platform.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"مقصد: روبیکا", "مقصد: تلگرام"}));
+        box.addView(platform);
+        chat = field("مقصد: chat_id روبیکا یا آیدی کانال تلگرام", false);
+        mine = field("امضا: آیدی کانال شما (اختیاری)", false);
+        button("پیدا کردن chat_id روبیکا", () -> call("find_chat"));
+        button("افزودن مسیر", () -> call("add_route", value(source),
+                platform.getSelectedItemPosition() == 0 ? "rubika" : "telegram",
+                value(chat), value(mine)));
+        routeList = text("");
+        number = field("شماره مسیر برای حذف", false);
+        button("حذف مسیر", () -> call("remove_route", value(number)));
+
+        button("شروع", () -> {
             if (!save()) return;
             askBattery();
             Intent i = new Intent(this, BridgeService.class);
@@ -100,6 +112,7 @@ public class MainActivity extends Activity {
             }
             String shown = result;
             ui.post(() -> {
+                showRoutes();
                 if (name.equals("find_chat") && shown.startsWith("c0") && !shown.contains("\n")) {
                     chat.setText(shown);
                     save();
@@ -116,13 +129,11 @@ public class MainActivity extends Activity {
     private boolean save() {
         try {
             JSONObject o = new JSONObject();
-            o.put("source", value(source));
-            o.put("mine", value(mine));
             o.put("api_id", value(apiId));
             o.put("api_hash", value(apiHash));
             o.put("token", value(token));
-            o.put("chat_id", value(chat));
             o.put("show_source", showSource.isChecked());
+            o.put("filter_ads", filterAds.isChecked());
             module().callAttr("save_config", dir, o.toString());
             return true;
         } catch (Exception e) {
@@ -134,13 +145,12 @@ public class MainActivity extends Activity {
     private void load() {
         try {
             JSONObject o = new JSONObject(module().callAttr("load_config", dir).toString());
-            source.setText(o.optString("source"));
-            mine.setText(o.optString("mine"));
             apiId.setText(o.optString("api_id"));
             apiHash.setText(o.optString("api_hash"));
             token.setText(o.optString("token"));
-            chat.setText(o.optString("chat_id"));
             showSource.setChecked(o.optBoolean("show_source", true));
+            filterAds.setChecked(o.optBoolean("filter_ads", true));
+            showRoutes();
         } catch (Exception e) {
             status.setText("خطا: " + e.getMessage());
         }
@@ -152,6 +162,18 @@ public class MainActivity extends Activity {
             startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     Uri.parse("package:" + getPackageName())));
         }
+    }
+
+    private void showRoutes() {
+        routeList.setText(module().callAttr("list_routes", dir).toString());
+    }
+
+    private CheckBox check(String label) {
+        CheckBox c = new CheckBox(this);
+        c.setText(label);
+        c.setChecked(true);
+        box.addView(c);
+        return c;
     }
 
     private TextView text(String s) {

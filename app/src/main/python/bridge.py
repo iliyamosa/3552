@@ -12,7 +12,7 @@ import requests
 from telethon import TelegramClient
 from telethon.errors import SessionPasswordNeededError
 
-EVERY_SECONDS = 30
+EVERY_SECONDS = 10
 MAX_MB = 50
 
 STRONG = ["تبلیغ", "اسپانسر", "کد تخفیف", "فیلترشکن", "فیلتر شکن", "وی پی ان",
@@ -32,14 +32,71 @@ def load_config(d):
     return p.read_text(encoding="utf-8") if p.exists() else "{}"
 
 
-def save_config(d, text):
-    c = json.loads(text)
-    c["source"] = re.sub(r"^(https?://)?t\.me/|^@", "", c["source"]).strip("/ ")
+def username(text):
+    return re.sub(r"^(https?://)?t\.me/|^@", "", text.strip()).strip("/ ")
+
+
+def write_config(d, c):
     Path(d, "config.json").write_text(json.dumps(c, ensure_ascii=False), encoding="utf-8")
+
+
+def save_config(d, text):
+    c = config(d)
+    c.update(json.loads(text))
+    write_config(d, c)
 
 
 def config(d):
     return json.loads(load_config(d))
+
+
+# ---------- مسیرها ----------
+def routes(c):
+    if "routes" in c:
+        return c["routes"]
+    if c.get("source") and str(c.get("chat_id", "")).startswith("c0"):  # تنظیمات نسخه قبل
+        return [{"source": username(c["source"]), "platform": "rubika",
+                 "dest": c["chat_id"], "sign": c.get("mine", "")}]
+    return []
+
+
+def route_key(r):
+    return re.sub(r"\W", "_", f"{r['source']}_{r['platform']}_{r['dest']}".lower())
+
+
+def add_route(d, source, platform, dest, sign):
+    c = config(d)
+    source, dest, sign = username(source), dest.strip(), username(sign)
+    if not source or not dest:
+        return "کانال مبدأ و مقصد را پر کنید."
+    if platform == "telegram":
+        dest = username(dest)
+        if dest.lower() == source.lower():
+            return "مبدأ و مقصد نباید یکی باشند."
+    elif not dest.startswith("c0"):
+        return "برای روبیکا chat_id کانال لازم است (با c0 شروع می‌شود)."
+    new = {"source": source, "platform": platform, "dest": dest, "sign": sign}
+    c["routes"] = [r for r in routes(c) if route_key(r) != route_key(new)] + [new]
+    write_config(d, c)
+    return "مسیر اضافه شد."
+
+
+def remove_route(d, number):
+    c = config(d)
+    items = list(routes(c))
+    if not number.isdigit() or not 1 <= int(number) <= len(items):
+        return "شماره مسیر درست نیست."
+    items.pop(int(number) - 1)
+    c["routes"] = items
+    write_config(d, c)
+    return "مسیر حذف شد."
+
+
+def list_routes(d):
+    items = routes(config(d))
+    names = {"rubika": "روبیکا", "telegram": "تلگرام"}
+    return "\n".join(f"{i}. تلگرام {r['source']} ← {names[r['platform']]} {r['dest']}"
+                     for i, r in enumerate(items, 1)) or "هنوز مسیری اضافه نشده."
 
 
 def log(d, line):
@@ -63,17 +120,17 @@ def safe(c, e):
 
 
 # ---------- روبیکا ----------
-def check(r):
+def check(r, step):
     r.raise_for_status()
     body = r.json()
     if body.get("status") != "OK":
-        raise RuntimeError(f"Rubika: {body.get('status')} {body.get('dev_message', '')}")
+        raise RuntimeError(f"Rubika {step}: {body.get('status')} {body.get('dev_message', '')}")
     return body.get("data", {})
 
 
 def rubika(c, method, payload=None):
     url = f"https://botapi.rubika.ir/v3/{c['token']}/{method}"
-    return check(requests.post(url, json=payload or {}, timeout=60))
+    return check(requests.post(url, json=payload or {}, timeout=60), method)
 
 
 def send_text(c, text):
@@ -85,7 +142,7 @@ def send_file(c, path, kind, caption):
     url = rubika(c, "requestSendFile", {"type": kind})["upload_url"]
     with open(path, "rb") as f:
         r = requests.post(url, files={"file": (os.path.basename(path), f)}, timeout=600)
-    file_id = check(r)["file_id"]
+    file_id = check(r, "upload")["file_id"]
     rubika(c, "sendFile", {"chat_id": c["chat_id"], "file_id": file_id, "text": caption})
 
 
@@ -156,7 +213,7 @@ def sign_in(d, code, password):
 
 # ---------- فیلتر و آماده‌سازی متن ----------
 def is_ad(c, text, urls=(), has_buttons=False):
-    t = text.lower().replace("ي", "ی").replace("ك", "ک")
+    t = drop_signature(text).lower().replace("ي", "ی").replace("ك", "ک")
     own = c["source"].lower()
     score = 3 * sum(w in t for w in STRONG) + sum(w in t for w in WEAK)
     links = LINK.findall(t) + [u.lower() for u in urls]
@@ -191,42 +248,63 @@ def clean(c, text):
     text = MENTION.sub("", LINK.sub("", drop_signature(text)))
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     footer = [f"منبع: {c['source']}"] if c.get("show_source", True) else []
-    if c.get("mine"):
-        footer.append("@" + c["mine"].lstrip("@"))
+    if c.get("sign"):
+        footer.append("@" + c["sign"])
     return "\n\n".join(x for x in [text, "\n".join(footer)] if x)
 
 
 def looks_ad(c, msg):
+    if not c.get("filter_ads", True):
+        return False
     urls = [e.url for e in (msg.entities or []) if getattr(e, "url", None)]
     buttons = [b for row in (msg.buttons or []) for b in row]
     urls += [b.url for b in buttons if b.url]
     return is_ad(c, msg.raw_text or "", urls, bool(buttons))
 
 
-async def forward(c, msg):
+async def send_note(client, c, text):
+    if c["platform"] == "telegram":
+        await client.send_message(c["dest"], text[:4096], link_preview=False)
+    else:
+        send_text(c, text)
+
+
+async def forward(client, c, msg):
     text = msg.raw_text or ""
     full = "" if msg.grouped_id and not text else clean(c, text)
     if msg.media is None or msg.file is None or msg.web_preview:
         if text:
-            send_text(c, full)
+            await send_note(client, c, full)
         return
     size = msg.file.size or 0
     if size > MAX_MB * 1024 * 1024:
-        send_text(c, clean(c, text + "\n(فایل به دلیل حجم زیاد منتقل نشد)"))
+        await send_note(client, c, clean(c, text + "\n(فایل به دلیل حجم زیاد منتقل نشد)"))
         return
-    if msg.photo:
-        kind = "Image" if size <= 10 * 1024 * 1024 else "File"
-    elif msg.video:
-        kind = "Video"
-    else:
-        kind = "File"
     with tempfile.TemporaryDirectory() as tmp:
         path = await msg.download_media(file=tmp + os.sep)
-        if len(full) <= 4000:
-            send_file(c, path, kind, full)
+        if not path:
+            raise RuntimeError("دانلود فایل از تلگرام ناموفق بود")
+        to_telegram = c["platform"] == "telegram"
+        caption = full if len(full) <= (1024 if to_telegram else 4000) else ""
+        if to_telegram:
+            await client.send_file(c["dest"], path, caption=caption,
+                                   voice_note=bool(msg.voice), video_note=bool(msg.video_note),
+                                   supports_streaming=bool(msg.video))
         else:
-            send_file(c, path, kind, "")
-            send_text(c, full)
+            if msg.photo and size <= 10 * 1024 * 1024:
+                kind = "Image"
+            elif msg.video:
+                kind = "Video"
+            else:
+                kind = "File"
+            try:
+                send_file(c, path, kind, caption)
+            except RuntimeError:
+                if kind == "File":
+                    raise
+                send_file(c, path, "File", caption)  # اگر عکس/ویدیو پذیرفته نشد
+        if full and not caption:
+            await send_note(client, c, full)
 
 
 # ---------- حلقه اصلی ----------
@@ -237,8 +315,52 @@ async def pause(seconds):
         await asyncio.sleep(1)
 
 
+NETWORK = (requests.ConnectionError, requests.Timeout, ConnectionError, asyncio.TimeoutError)
+
+
+async def process(d, client, c, fails):
+    """پیام‌های تازه یک مسیر را منتقل می‌کند."""
+    key = route_key(c)
+    state = Path(d, f"last_{key}.txt")
+    old = Path(d, f"last_{c['source'].lower()}.txt")
+    if not state.exists():
+        if old.exists():  # ادامه از نسخه قبل
+            state.write_text(old.read_text())
+            old.unlink()
+        else:
+            latest = await client.get_messages(c["source"], limit=1)
+            state.write_text(str(latest[0].id if latest else 0))
+    last = int(state.read_text())
+    batch = [m async for m in client.iter_messages(
+        c["source"], min_id=last, reverse=True, limit=50)]
+    ads = {m.grouped_id for m in batch if m.grouped_id and looks_ad(c, m)}
+    for msg in batch:
+        if _stop.is_set():
+            return
+        if (datetime.now(timezone.utc) - msg.date).total_seconds() < 20:
+            return
+        if getattr(msg, "action", None) is None:
+            link = f"t.me/{c['source']}/{msg.id}"
+            if looks_ad(c, msg) or msg.grouped_id in ads:
+                log(d, f"تبلیغ رد شد: {link}")
+            else:
+                try:
+                    await forward(client, c, msg)
+                    log(d, f"ارسال شد: {link}")
+                except NETWORK as e:
+                    log(d, f"مشکل اتصال، دوباره تلاش می‌شود: {safe(c, e)}")
+                    return
+                except Exception as e:
+                    n = fails[(key, msg.id)] = fails.get((key, msg.id), 0) + 1
+                    log(d, f"خطا در {link} (تلاش {n}): {safe(c, e)}")
+                    if n < 4:
+                        return
+                    log(d, f"ارسال نشد، دستی بفرستید: {link}")
+        state.write_text(str(msg.id))
+        await asyncio.sleep(1)
+
+
 async def loop(d, c):
-    state = Path(d, f"last_{c['source'].lower()}.txt")
     fails = {}
     client = client_for(d, c)
     await client.connect()
@@ -246,39 +368,17 @@ async def loop(d, c):
         if not await client.is_user_authorized():
             log(d, "اول وارد تلگرام شوید.")
             return
-        log(d, "شروع شد.")
+        log(d, f"شروع شد با {len(routes(c))} مسیر.")
         while not _stop.is_set():
-            try:
-                if not client.is_connected():
-                    await client.connect()
-                if not state.exists():
-                    latest = await client.get_messages(c["source"], limit=1)
-                    state.write_text(str(latest[0].id if latest else 0))
-                last = int(state.read_text())
-                batch = [m async for m in client.iter_messages(
-                    c["source"], min_id=last, reverse=True, limit=50)]
-                ads = {m.grouped_id for m in batch if m.grouped_id and looks_ad(c, m)}
-                for msg in batch:
-                    if _stop.is_set():
-                        break
-                    if (datetime.now(timezone.utc) - msg.date).total_seconds() < 60:
-                        break
-                    if getattr(msg, "action", None) is None:
-                        if looks_ad(c, msg) or msg.grouped_id in ads:
-                            log(d, f"تبلیغ رد شد: t.me/{c['source']}/{msg.id}")
-                        else:
-                            try:
-                                await forward(c, msg)
-                                log(d, f"ارسال شد: {msg.id}")
-                            except Exception as e:
-                                fails[msg.id] = fails.get(msg.id, 0) + 1
-                                log(d, f"خطا در {msg.id}: {safe(c, e)}")
-                                if fails[msg.id] < 5:
-                                    break
-                    state.write_text(str(msg.id))
-                    await asyncio.sleep(2)
-            except Exception as e:
-                log(d, "خطا: " + safe(c, e))
+            for route in routes(c):
+                if _stop.is_set():
+                    break
+                try:
+                    if not client.is_connected():
+                        await client.connect()
+                    await process(d, client, {**c, **route}, fails)
+                except Exception as e:
+                    log(d, f"خطا در مسیر {route['source']}: {safe(c, e)}")
             await pause(EVERY_SECONDS)
     finally:
         await client.disconnect()
@@ -291,9 +391,14 @@ def run(d):
     with _lock:
         _stop = mine
         c = config(d)
-        missing = [k for k in ("source", "api_id", "api_hash", "token", "chat_id") if not c.get(k)]
+        missing = [k for k in ("api_id", "api_hash") if not c.get(k)]
+        items = routes(c)
+        if any(r["platform"] == "rubika" for r in items) and not c.get("token"):
+            missing.append("توکن ربات")
+        if not items:
+            missing.append("مسیر")
         if missing:
-            log(d, "خانه‌های خالی: " + ", ".join(missing))
+            log(d, "خالی است: " + ", ".join(missing))
             return
         try:
             asyncio.run(loop(d, c))
