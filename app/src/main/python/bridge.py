@@ -135,7 +135,7 @@ def rubika(c, method, payload=None):
 
 def send_text(c, text):
     for i in range(0, len(text), 4000):
-        rubika(c, "sendMessage", {"chat_id": c["chat_id"], "text": text[i:i + 4000]})
+        rubika(c, "sendMessage", {"chat_id": c["dest"], "text": text[i:i + 4000]})
 
 
 def send_file(c, path, kind, caption):
@@ -143,7 +143,7 @@ def send_file(c, path, kind, caption):
     with open(path, "rb") as f:
         r = requests.post(url, files={"file": (os.path.basename(path), f)}, timeout=600)
     file_id = check(r, "upload")["file_id"]
-    rubika(c, "sendFile", {"chat_id": c["chat_id"], "file_id": file_id, "text": caption})
+    rubika(c, "sendFile", {"chat_id": c["dest"], "file_id": file_id, "text": caption})
 
 
 def find_chat(d):
